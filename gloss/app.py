@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -153,15 +154,52 @@ def display_word(lang: str, word: str) -> str:
     return word
 
 
+# A wiktextract "form-of" definition points at a lemma instead of giving a
+# meaning — "neuter nominative/accusative of 𒆪𒅖". Shown raw it's useless, and
+# for non-Latin scripts circular. When the lemma is itself a known word we
+# swap in its real gloss instead.
+_FORMOF_LEAD = frozenset(
+    "nominative accusative genitive dative ablative vocative locative instrumental "
+    "singular plural dual masculine feminine neuter definite indefinite construct "
+    "first-person second-person third-person past present future participle gerund "
+    "infinitive imperative subjunctive indicative comparative superlative diminutive "
+    "augmentative alternative obsolete archaic dated nonstandard misspelling eye".split()
+)
+_FORMOF_OF = re.compile(r"\bof\s+(\S[^,;]*?)\.?$")
+
+
+def is_formof(g: str) -> bool:
+    """Heuristic: g is a form-of pointer, not a real definition. Anchored on the
+    leading grammatical term so real glosses like 'a form of address' are spared."""
+    return bool(g) and " of " in g and g.split()[0].lower().rstrip(",") in _FORMOF_LEAD
+
+
+def deref_formof(con, lang: str, g: str) -> str:
+    """If g points at a lemma that is itself a known word with a real gloss,
+    return the lemma's gloss; otherwise return g unchanged."""
+    m = _FORMOF_OF.search(g)
+    if not m:
+        return g
+    w = resolve(con, lang, m.group(1).strip())
+    if w and w["gloss"] and not is_formof(w["gloss"]):
+        return w["gloss"]
+    return g
+
+
 def node(con, names, lang, word, gloss=None, roman=None):
     """Build a graph node, filling gloss/roman from the word table when known."""
     w = resolve(con, lang, word)
+    g = w["gloss"] if w and w["gloss"] else None
+    # A form-of pointer is low-value: prefer the edge's own gloss, else
+    # dereference the pointer to the lemma's gloss.
+    if g and is_formof(g):
+        g = gloss if gloss and not is_formof(gloss) else deref_formof(con, lang, g)
     return {
         "lang": lang,
         "lang_name": names.get(lang, lang),
         "word": display_word(lang, w["word"] if w else word),
         "known": bool(w),
-        "gloss": (w["gloss"] if w and w["gloss"] else gloss) or "",
+        "gloss": (g or gloss) or "",
         "roman": (w["roman"] if w and w["roman"] else roman) or "",
     }
 
