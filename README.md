@@ -1,6 +1,6 @@
 # gloss
 
-Look up any word in any language, then surf where its roots travelled.
+Look up any word in any language, then dig where its roots travelled.
 
 The word you look up sits in the middle of the page. Above it: what it came
 from. Below it: the words that came from it. To the sides: cognates and kin
