@@ -59,6 +59,7 @@
   let graphData = null;
 
   function navigate(lang, word, push = true) {
+    hideTip(); // touch has no mouseleave, so clear the tap-origin tooltip before recentring
     if (push) history.pushState({ lang, word }, "", wordUrl(lang, word));
     load(lang, word);
   }
