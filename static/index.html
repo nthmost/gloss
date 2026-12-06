@@ -36,9 +36,19 @@
   <button class="ghost" id="random" type="button" title="A random well-connected word">surprise me</button>
 </header>
 
+<nav class="trail" id="trail" hidden aria-label="The words you have followed">
+  <div class="trail-items" id="trail-items"></div>
+  <button class="trail-clear" id="trail-clear" type="button" title="Forget the trail">clear</button>
+</nav>
+
 <main id="main">
   <section class="stage" id="stage">
-    <svg id="graph" role="img" aria-label="Radial map of related words"></svg>
+    <svg id="graph" aria-label="Map of related words. Arrow keys move between words, Enter opens one, plus and minus zoom."></svg>
+    <div class="view-ctl" id="view-ctl" hidden>
+      <button id="view-out" type="button" aria-label="Zoom out" title="Zoom out (−)">−</button>
+      <button id="view-in" type="button" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <button id="view-reset" type="button" title="Reset the view (0)" hidden>reset</button>
+    </div>
     <div id="tip" class="tip" hidden></div>
     <div id="empty" class="empty">
       <h1>Where did that word come from, and where did it go?</h1>

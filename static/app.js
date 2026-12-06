@@ -57,10 +57,60 @@
   // ------------------------------------------------------------------ state
   let current = null; // {lang, word}
   let graphData = null;
+  const HOME_H1 = empty.querySelector("h1").textContent;
+
+  // ------------------------------------------------------------------ trail
+  // The path of words walked this session. Revisiting a word folds the loop
+  // shut rather than growing the trail; going back in history shortens it.
+  const TRAIL_MAX = 30;
+  const trailEl = $("#trail"), trailItems = $("#trail-items");
+  let trail = [];
+  try { trail = JSON.parse(sessionStorage.getItem("gloss.trail") || "[]"); } catch { /* private mode */ }
+
+  const trailSave = () => { try { sessionStorage.setItem("gloss.trail", JSON.stringify(trail)); } catch { /* private mode */ } };
+
+  function trailPush(lang, word) {
+    const i = trail.findIndex((t) => t.lang === lang && t.word === word);
+    if (i >= 0) trail.length = i + 1;
+    else {
+      trail.push({ lang, word });
+      if (trail.length > TRAIL_MAX) trail.splice(0, trail.length - TRAIL_MAX);
+    }
+    trailSave();
+    renderTrail();
+  }
+  function trailTrim(n) { if (n >= 0 && n < trail.length - 1) { trail.length = n + 1; trailSave(); } renderTrail(); }
+  function trailClear() { trail = []; trailSave(); renderTrail(); }
+
+  function renderTrail() {
+    if (trail.length < 2) { trailEl.hidden = true; trailItems.replaceChildren(); return; }
+    trailEl.hidden = false;
+    trailItems.innerHTML = trail.map((t, i) => {
+      const where = esc(t.lang_name || t.lang);
+      return i === trail.length - 1
+        ? `<b class="trail-now" aria-current="page" title="${where}">${esc(t.word)}</b>`
+        : `<a href="${wordUrl(t.lang, t.word)}" data-ti="${i}" title="${where}">${esc(t.word)}</a>`;
+    }).join('<span class="trail-sep" aria-hidden="true">›</span>');
+    trailItems.querySelectorAll("a[data-ti]").forEach((a) => a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      const t = trail[+a.dataset.ti];
+      if (t) navigate(t.lang, t.word);
+    }));
+    trailItems.scrollLeft = trailItems.scrollWidth;
+  }
+  $("#trail-clear").addEventListener("click", () => {
+    const keep = trail[trail.length - 1];
+    trail = keep ? [keep] : [];
+    trailSave();
+    renderTrail();
+  });
 
   function navigate(lang, word, push = true) {
-    hideTip(); // touch has no mouseleave, so clear the tap-origin tooltip before recentring
-    if (push) history.pushState({ lang, word }, "", wordUrl(lang, word));
+    deselect(); // touch has no mouseleave, so drop the tap-origin peek before recentring
+    if (push) {
+      trailPush(lang, word);
+      history.pushState({ lang, word, ti: trail.length - 1 }, "", wordUrl(lang, word));
+    }
     load(lang, word);
   }
 
@@ -78,8 +128,12 @@
       else showEmpty("Something went wrong talking to the server.");
       return;
     }
+    // the language name only arrives with the graph; backfill it for the trail
+    const t = trail.find((x) => x.lang === lang && x.word === word);
+    if (t && !t.lang_name) { t.lang_name = graphData.center.lang_name || lang; trailSave(); renderTrail(); }
     empty.hidden = true;
     panel.hidden = false;
+    resetView(false);
     render(graphData);
     renderPanel(graphData);
     askPageChanged();
@@ -88,10 +142,131 @@
   function showEmpty(msg) {
     empty.hidden = false;
     panel.hidden = true;
+    deselect();
     svg.replaceChildren();
-    if (msg) empty.querySelector("h1").textContent = msg;
+    svg.classList.remove("live");
+    root = null; nodes = []; cursor = -1;
+    viewCtl.hidden = true;
+    empty.querySelector("h1").textContent = msg || HOME_H1;
     askPageChanged();
   }
+
+  // ------------------------------------------------------------------ view: pan & zoom
+  // Everything is drawn into one <g>; panning and zooming is a transform on it,
+  // so layout never has to be recomputed. At k=1 the map leaves touch alone so
+  // a finger still scrolls the page; once you zoom in it becomes a canvas you
+  // can drag (the `zoomed` class flips touch-action).
+  const K_MIN = 0.35, K_MAX = 6;
+  const viewCtl = $("#view-ctl"), viewReset = $("#view-reset");
+  let root = null;
+  let view = { k: 1, tx: 0, ty: 0 };
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  /** SVG user units per CSS pixel (1 unless the viewBox and the box disagree). */
+  function svgScale() {
+    const r = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+    return r.width ? vb.width / r.width : 1;
+  }
+  /** A client point in the SVG's own (pre-transform) coordinates. */
+  function svgPoint(cx, cy) {
+    const r = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+    return { x: (cx - r.left) * (r.width ? vb.width / r.width : 1), y: (cy - r.top) * (r.height ? vb.height / r.height : 1) };
+  }
+
+  function applyView() {
+    if (!root) return;
+    root.setAttribute("transform", `translate(${view.tx.toFixed(2)},${view.ty.toFixed(2)}) scale(${view.k.toFixed(4)})`);
+    const moved = Math.abs(view.k - 1) > 0.002 || Math.abs(view.tx) > 0.5 || Math.abs(view.ty) > 0.5;
+    viewReset.hidden = !moved;
+    svg.classList.toggle("zoomed", view.k > 1.002);
+  }
+  function resetView(apply = true) {
+    view = { k: 1, tx: 0, ty: 0 };
+    if (apply) applyView();
+  }
+  /** Zoom to k keeping the content point currently under (px,py) under it. */
+  function zoomTo(k, px, py) {
+    const cx = (px - view.tx) / view.k, cy = (py - view.ty) / view.k;
+    view.k = clamp(k, K_MIN, K_MAX);
+    view.tx = px - cx * view.k;
+    view.ty = py - cy * view.k;
+    applyView();
+  }
+  function zoomStep(f) {
+    const vb = svg.viewBox.baseVal;
+    zoomTo(view.k * f, vb.width / 2, vb.height / 2);
+  }
+
+  svg.addEventListener("wheel", (ev) => {
+    if (!graphData) return;
+    ev.preventDefault();
+    const p = svgPoint(ev.clientX, ev.clientY);
+    const dy = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaMode === 2 ? ev.deltaY * 400 : ev.deltaY;
+    zoomTo(view.k * Math.exp(-dy * 0.0016), p.x, p.y);
+  }, { passive: false });
+
+  // drag to pan (mouse always; touch once zoomed in), two fingers to pinch
+  const pointers = new Map();
+  let pan = null, pinch = null, justDragged = false, lastPointer = "mouse";
+
+  function startPinch() {
+    const [a, b] = [...pointers.values()];
+    const mid = svgPoint((a.x + b.x) / 2, (a.y + b.y) / 2);
+    return {
+      dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+      k: view.k,
+      cx: (mid.x - view.tx) / view.k,
+      cy: (mid.y - view.ty) / view.k,
+    };
+  }
+  function movePinch() {
+    const [a, b] = [...pointers.values()];
+    const mid = svgPoint((a.x + b.x) / 2, (a.y + b.y) / 2);
+    view.k = clamp(pinch.k * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.dist), K_MIN, K_MAX);
+    view.tx = mid.x - pinch.cx * view.k;
+    view.ty = mid.y - pinch.cy * view.k;
+    applyView();
+  }
+
+  svg.addEventListener("pointerdown", (ev) => {
+    lastPointer = ev.pointerType || "mouse";
+    if (!graphData || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+    pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (pointers.size === 2) { pan = null; pinch = startPinch(); }
+    else if (pointers.size === 1 && (ev.pointerType === "mouse" || view.k > 1.002)) {
+      pan = { x: ev.clientX, y: ev.clientY, tx: view.tx, ty: view.ty, moved: false };
+      try { svg.setPointerCapture(ev.pointerId); } catch { /* not capturable */ }
+    }
+  });
+  svg.addEventListener("pointermove", (ev) => {
+    const p = pointers.get(ev.pointerId);
+    if (p) { p.x = ev.clientX; p.y = ev.clientY; }
+    if (pinch && pointers.size >= 2) return movePinch();
+    if (!pan) return;
+    const dx = ev.clientX - pan.x, dy = ev.clientY - pan.y;
+    if (!pan.moved && Math.hypot(dx, dy) < 5) return;
+    if (!pan.moved) { pan.moved = true; deselect(); svg.classList.add("grabbing"); }
+    const s = svgScale();
+    view.tx = pan.tx + dx * s;
+    view.ty = pan.ty + dy * s;
+    applyView();
+  });
+  function endPointer(ev) {
+    pointers.delete(ev.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (pan && pointers.size === 0) {
+      // a drag must not also count as a click on whatever was under the cursor
+      if (pan.moved) { justDragged = true; setTimeout(() => { justDragged = false; }, 0); }
+      pan = null;
+      svg.classList.remove("grabbing");
+    }
+  }
+  svg.addEventListener("pointerup", endPointer);
+  svg.addEventListener("pointercancel", endPointer);
+
+  $("#view-in").addEventListener("click", () => zoomStep(1.3));
+  $("#view-out").addEventListener("click", () => zoomStep(1 / 1.3));
+  viewReset.addEventListener("click", () => resetView());
 
   // ------------------------------------------------------------------ render: graph
   // text measurement for collision-aware label placement
@@ -165,7 +340,9 @@
     const rx2 = compact ? Math.max(rx1 + 30, W / 2 - 50) : Math.max(rx1 + 60, W / 2 - 130);
     const ry2 = compact ? Math.max(ry1 + 60, H / 2 - 60) : Math.max(ry1 + 50, H / 2 - 42);
 
-    const g = el("g", {}, svg);
+    const g = root = el("g", { class: "world" }, svg);
+    svg.classList.add("live");
+    viewCtl.hidden = false;
     el("circle", { class: "center-ring", cx, cy, r: 78 }, g);
     // the centre's own label box is reserved so ring labels never cover it
     const taken = [{ x: cx - 110, y: cy - 60, w: 220, h: 120 }];
@@ -208,29 +385,47 @@
     }
 
     // --- nodes
+    nodes = placed;
     for (const p of placed) {
-      const rel = p.cousin ? "cousin" : p.node.rel;
+      const rel = p.rel = p.cousin ? "cousin" : p.node.rel;
       const col = REL_COLOR[rel] || "var(--rel-cousin)";
-      const node = el("g", { class: "node" + (p.isMore ? " more" : ""), transform: `translate(${p.x},${p.y})` }, g);
-      el("circle", { r: p.isMore ? 3 : p.cousin ? 3.5 : 5, fill: p.isMore ? "var(--line)" : col }, node);
+      const node = p.g = el("g", {
+        class: "node" + (p.isMore ? " more" : ""),
+        transform: `translate(${p.x},${p.y})`,
+        tabindex: "-1", role: p.isMore ? "button" : "link", "aria-label": nodeLabel(p),
+      }, g);
+      // generous invisible hit areas: the dot alone is a 5px target, and the
+      // label is what the eye actually aims at. placeArc guarantees the label
+      // boxes don't overlap, so neither do these.
+      const b = p.spec.box;
+      el("rect", { class: "hit", x: b.x, y: b.y, width: b.w, height: b.h, rx: 4, fill: "none", "pointer-events": "all" }, node);
+      el("circle", { class: "hit", r: 14, fill: "none", "pointer-events": "all" }, node);
+      el("circle", { class: "dot", r: p.isMore ? 3 : p.cousin ? 3.5 : 5, fill: p.isMore ? "var(--line)" : col }, node);
       const { anchor, dx, dy, lines } = p.spec;
       lines.forEach(([text, cls], i) => {
         const t = el("text", { class: cls + (cls === "word" && p.node.known === false ? " unknown" : ""), x: dx, y: dy + 12 + i * 13, "text-anchor": anchor }, node);
         t.textContent = text;
       });
       // interaction
-      if (p.isMore) {
-        node.addEventListener("click", () => {
-          const h = document.getElementById(`grp-${p.node.grp}`);
-          if (h) { h.scrollIntoView({ behavior: "smooth", block: "start" }); h.classList.add("flash"); }
-        });
-      } else {
-        node.addEventListener("click", () => navigate(p.node.lang, p.node.word));
-        node.addEventListener("mouseenter", (ev) => showTip(ev, p.node, rel));
-        node.addEventListener("mousemove", moveTip);
-        node.addEventListener("mouseleave", hideTip);
+      node.addEventListener("click", (ev) => {
+        if (justDragged) return;
+        // on a touchscreen the first tap peeks at a word, the second opens it
+        if (lastPointer === "touch" && sel !== p) { ev.stopPropagation(); select(p); return; }
+        activate(p);
+      });
+      node.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); activate(p); }
+      });
+      node.addEventListener("focus", () => { setCursor(placed.indexOf(p), false); select(p); });
+      node.addEventListener("blur", () => { if (sel === p) deselect(); });
+      if (!p.isMore) {
+        node.addEventListener("mouseenter", (ev) => { if (lastPointer !== "touch" && !pan) { deselect(); showTip(ev, p.node, rel); } });
+        node.addEventListener("mousemove", (ev) => { if (lastPointer !== "touch" && !sel) moveTip(ev); });
+        node.addEventListener("mouseleave", () => { if (!sel) hideTip(); });
       }
     }
+    setCursor(nodes.length ? 0 : -1, false);
+    applyView();
 
     // --- centre
     const c = d.center;
@@ -247,13 +442,13 @@
   }
 
   // ------------------------------------------------------------------ tooltip
-  function showTip(ev, node, rel) {
+  function fillTip(node, rel) {
     const via = node.via ? ` · also from ${esc(node.via.lang_name)} ${esc(node.via.word)}` : "";
     tip.innerHTML = `<div class="r">${esc(REL_NAME[rel] || rel)}${via}</div><b>${esc(node.word)}</b>${node.roman ? ` <i>${esc(node.roman)}</i>` : ""} <span style="opacity:.7">${esc(node.lang_name)}</span>${node.gloss ? `<div>${esc(node.gloss)}</div>` : ""}`;
     tip.hidden = false;
-    moveTip(ev);
     svg.querySelectorAll(".edge").forEach((e) => { e.style.opacity = e.dataset.key === node.lang + "|" + node.word ? 1 : 0.15; });
   }
+  function showTip(ev, node, rel) { fillTip(node, rel); moveTip(ev); }
   function moveTip(ev) {
     const r = $("#stage").getBoundingClientRect();
     let x = ev.clientX - r.left + 14, y = ev.clientY - r.top + 14;
@@ -264,6 +459,127 @@
     tip.hidden = true;
     svg.querySelectorAll(".edge").forEach((e) => { e.style.opacity = ""; });
   }
+  /** Park the tip beside a node rather than under the cursor (keyboard, touch). */
+  function tipAt(p) {
+    const m = root && root.getScreenCTM();
+    if (!m) return;
+    const r = $("#stage").getBoundingClientRect();
+    const sx = m.a * p.x + m.c * p.y + m.e - r.left, sy = m.b * p.x + m.d * p.y + m.f - r.top;
+    const tw = tip.offsetWidth || 320, th = tip.offsetHeight || 80;
+    let x = sx + 18, y = sy + 18;
+    if (x + tw > r.width - 8) x = sx - tw - 18;
+    if (y + th > r.height - 8) y = sy - th - 18;
+    tip.style.left = clamp(x, 8, Math.max(8, r.width - tw - 8)) + "px";
+    tip.style.top = clamp(y, 8, Math.max(8, r.height - th - 8)) + "px";
+  }
+
+  // ------------------------------------------------------------------ selection & keyboard
+  // One node at a time is "selected": the keyboard cursor and the touch peek
+  // are the same thing, so arrow keys and taps behave identically.
+  let nodes = [], cursor = -1, sel = null;
+
+  function nodeLabel(p) {
+    if (p.isMore) return `${p.node.word}, jump to the full list`;
+    return [p.node.word, p.node.lang_name, REL_NAME[p.cousin ? "cousin" : p.node.rel], p.node.gloss]
+      .filter(Boolean).join(", ");
+  }
+
+  function select(p) {
+    if (sel === p) return;
+    deselect();
+    sel = p;
+    p.g.classList.add("sel");
+    if (p.isMore) return;
+    ensureVisible(p);
+    fillTip(p.node, p.rel);
+    tipAt(p);
+  }
+  function deselect() {
+    if (!sel) return;
+    sel.g.classList.remove("sel");
+    sel = null;
+    hideTip();
+  }
+
+  /** Pan just enough that a node sits inside the stage. */
+  function ensureVisible(p) {
+    const m = root && root.getScreenCTM();
+    if (!m) return;
+    const r = svg.getBoundingClientRect(), pad = 90, s = svgScale();
+    const sx = m.a * p.x + m.c * p.y + m.e - r.left, sy = m.b * p.x + m.d * p.y + m.f - r.top;
+    let moved = false;
+    if (sx < pad) { view.tx += (pad - sx) * s; moved = true; }
+    else if (sx > r.width - pad) { view.tx -= (sx - (r.width - pad)) * s; moved = true; }
+    if (sy < pad) { view.ty += (pad - sy) * s; moved = true; }
+    else if (sy > r.height - pad) { view.ty -= (sy - (r.height - pad)) * s; moved = true; }
+    if (moved) applyView();
+  }
+
+  function setCursor(i, focus = true) {
+    cursor = i;
+    nodes.forEach((n, j) => n.g.setAttribute("tabindex", j === i ? "0" : "-1"));
+    if (i < 0 || !focus) return;
+    // select explicitly rather than leaning on the focus event: a browser whose
+    // window isn't focused sets activeElement without firing one.
+    nodes[i].g.focus({ preventScroll: true });
+    select(nodes[i]);
+  }
+
+  function activate(p) {
+    if (!p.isMore) return navigate(p.node.lang, p.node.word);
+    const h = document.getElementById(`grp-${p.node.grp}`);
+    if (!h) return;
+    h.scrollIntoView({ behavior: "smooth", block: "start" });
+    h.classList.remove("flash");
+    void h.offsetWidth;          // restart the animation on a second visit
+    h.classList.add("flash");
+  }
+
+  const DIRS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
+
+  /** Nearest node within ~65° of `dir`, preferring on-axis and close. */
+  function stepFrom(i, [dx, dy]) {
+    const a = nodes[i];
+    let best = -1, cost = Infinity;
+    nodes.forEach((b, j) => {
+      if (j === i) return;
+      const vx = b.x - a.x, vy = b.y - a.y;
+      const along = vx * dx + vy * dy;
+      if (along <= 1) return;
+      const across = Math.abs(vx * -dy + vy * dx);
+      if (across > along * 2.2) return;
+      const c = along + across * 1.6;
+      if (c < cost) { cost = c; best = j; }
+    });
+    return best;
+  }
+
+  /** Fallback when a direction dead-ends: walk this node's ring by angle. */
+  function ringStep(i, sign) {
+    const a = nodes[i];
+    const ring = nodes.map((n, j) => ({ j, n })).filter(({ n }) => !!n.cousin === !!a.cousin);
+    if (ring.length < 2) return -1;
+    ring.sort((p, q) => p.n.angle - q.n.angle);
+    const at = ring.findIndex(({ j }) => j === i);
+    return ring[(at + sign + ring.length) % ring.length].j;
+  }
+
+  svg.addEventListener("keydown", (ev) => {
+    if (!nodes.length) return;
+    if (ev.key === "Escape") { ev.preventDefault(); deselect(); qInput.focus(); return; }
+    if (ev.key === "Home") { ev.preventDefault(); return setCursor(0); }
+    if (ev.key === "End") { ev.preventDefault(); return setCursor(nodes.length - 1); }
+    const dir = DIRS[ev.key];
+    if (!dir) return;
+    ev.preventDefault();
+    if (cursor < 0) return setCursor(0);
+    let n = stepFrom(cursor, dir);
+    if (n < 0 && dir[1] === 0) n = ringStep(cursor, dir[0]);
+    if (n >= 0) setCursor(n);
+  });
+
+  // clicking empty map dismisses the peek
+  svg.addEventListener("click", (ev) => { if (!ev.target.closest(".node")) deselect(); });
 
   // ------------------------------------------------------------------ render: panel
   function renderPanel(d) {
@@ -365,7 +681,7 @@
   $("#random").addEventListener("click", async () => {
     try { const r = await api("/api/random"); navigate(r.lang, r.word); } catch { /* ignore */ }
   });
-  $("#brand").addEventListener("click", (ev) => { ev.preventDefault(); history.pushState({}, "", "/"); current = null; graphData = null; qInput.value = ""; document.title = "gloss"; showEmpty("Where did that word come from, and where did it go?"); });
+  $("#brand").addEventListener("click", (ev) => { ev.preventDefault(); history.pushState({}, "", "/"); current = null; graphData = null; qInput.value = ""; document.title = "gloss"; trailClear(); showEmpty(); });
 
   // ------------------------------------------------------------------ ask Claude about the page
   // The server renders the current page (centre word + every relative shown)
@@ -520,10 +836,29 @@
 
   function route() {
     const m = location.pathname.match(/^\/w\/([^/]+)\/(.+)$/);
-    if (m) load(decodeURIComponent(m[1]), decodeURIComponent(m[2]));
-    else showEmpty();
+    if (!m) { trailClear(); return showEmpty(); }
+    const lang = decodeURIComponent(m[1]), word = decodeURIComponent(m[2]);
+    // a cold load (or a trail restored from sessionStorage) may not end here yet
+    const last = trail[trail.length - 1];
+    if (!last || last.lang !== lang || last.word !== word) trailPush(lang, word);
+    else renderTrail();
+    load(lang, word);
   }
-  window.addEventListener("popstate", route);
+  window.addEventListener("popstate", (ev) => {
+    const ti = ev.state && ev.state.ti;
+    if (typeof ti === "number") trailTrim(ti);
+    route();
+  });
   window.addEventListener("resize", debounce(() => { if (graphData) render(graphData); }, 120));
+
+  // zoom from anywhere that isn't a text field
+  document.addEventListener("keydown", (ev) => {
+    if (!graphData || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+    if (ev.key === "+" || ev.key === "=") { ev.preventDefault(); zoomStep(1.3); }
+    else if (ev.key === "-" || ev.key === "_") { ev.preventDefault(); zoomStep(1 / 1.3); }
+    else if (ev.key === "0") { ev.preventDefault(); resetView(); }
+  });
+
   route();
 })();

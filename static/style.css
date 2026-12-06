@@ -142,6 +142,46 @@ a { color: inherit; }
 }
 .ghost:hover { border-color: var(--accent); color: var(--ink); }
 
+/* ---------- trail ---------- */
+.trail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-2);
+  position: sticky;
+  top: 61px;
+  z-index: 4;
+}
+.trail-items {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+  padding-bottom: 1px;
+  scroll-behavior: smooth;
+}
+.trail-items::-webkit-scrollbar { display: none; }
+.trail-items a, .trail-now { font-family: var(--serif); font-size: 15px; }
+.trail-items a { color: var(--ink-2); text-decoration: none; border-bottom: 1px solid transparent; }
+.trail-items a:hover { color: var(--accent); border-bottom-color: var(--accent); }
+.trail-now { font-weight: 400; color: var(--ink); }
+.trail-sep { color: var(--muted); font-size: 13px; }
+.trail-clear {
+  flex: none;
+  font: inherit; font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
+  color: var(--muted); background: none; border: 0; padding: 2px 0; cursor: pointer;
+}
+.trail-clear:hover { color: var(--accent); }
+@media (max-width: 900px) {
+  .trail { top: auto; position: static; }
+}
+
 /* ---------- layout ---------- */
 #main {
   flex: 1;
@@ -160,7 +200,9 @@ a { color: inherit; }
   top: 61px;
 }
 @media (max-width: 900px) {
-  #main { grid-template-columns: 1fr; }
+  /* stacked, main must size to its content — as a flex item with basis 0 it
+     would take only the leftover viewport height and spill over the legend */
+  #main { grid-template-columns: 1fr; flex: none; }
   .stage { min-height: 70vh; }
   .panel { border-left: 0; border-top: 1px solid var(--line); position: static; max-height: none; }
   .top { flex-wrap: wrap; }
@@ -186,10 +228,35 @@ a { color: inherit; }
 .credit { font-size: 12px; color: var(--muted); margin-top: 18px; }
 
 /* ---------- graph ---------- */
+/* At k=1 the map keeps its hands off touch so a finger still scrolls the page;
+   `zoomed` (set once you zoom in) turns it into a canvas you can drag. */
+#graph { touch-action: pan-x pan-y; }
+#graph.live { cursor: grab; }
+#graph.grabbing { cursor: grabbing; }
+#graph.zoomed { touch-action: none; }
 .edge { fill: none; stroke-width: 1.2; opacity: .55; }
 .edge.cousin { stroke-dasharray: 3 4; opacity: .35; }
-.node { cursor: pointer; }
-.node circle { stroke: var(--paper); stroke-width: 2; }
+.node { cursor: pointer; outline: none; }
+.node .dot { stroke: var(--paper); stroke-width: 2; }
+.node.sel .dot { stroke: var(--accent); stroke-width: 2.5; }
+.node.sel .word { fill: var(--accent); }
+/* focus ring drawn on the label box, which is where the eye already is */
+.node:focus-visible .hit:first-child { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.view-ctl {
+  position: absolute;
+  right: 12px; bottom: 12px;
+  z-index: 3;
+  display: flex;
+  gap: 6px;
+}
+.view-ctl button {
+  font: inherit; font-size: 15px; line-height: 1;
+  min-width: 30px; height: 30px; padding: 0 9px;
+  color: var(--ink-2); background: var(--paper);
+  border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+}
+.view-ctl #view-reset { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.view-ctl button:hover { border-color: var(--accent); color: var(--ink); }
 .node .word { font-family: var(--serif); font-size: 16px; fill: var(--ink); }
 .node .word.unknown { fill: var(--ink-2); }
 .node .meta { font-family: var(--sans); font-size: 10.5px; fill: var(--muted); letter-spacing: .04em; }
@@ -235,6 +302,9 @@ a { color: inherit; }
 .groups li .l { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .groups li .g { grid-column: 1 / -1; font-size: 12.5px; color: var(--ink-2); }
 .groups button { font: inherit; font-size: 12px; color: var(--muted); background: none; border: 0; padding: 4px 0; cursor: pointer; text-decoration: underline; }
+/* a "+n more" node sends you here — say so for a moment */
+.groups h3.flash { color: var(--accent); animation: grp-flash 1.4s ease-out; }
+@keyframes grp-flash { 0%, 55% { color: var(--accent); } 100% { color: var(--muted); } }
 .panel-foot { font-size: 12px; color: var(--muted); margin-top: 24px; }
 
 /* ---------- ask (Claude drawer) ---------- */
@@ -301,12 +371,18 @@ a { color: inherit; }
   .ask-fab { right: 14px; bottom: 14px; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .trail-items { scroll-behavior: auto; }
+  .groups h3.flash { animation: none; }
+  .ask-msg.claude.streaming::after { animation: none; }
+}
+
 /* ---------- legend ---------- */
 .legend {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 18px;
-  padding: 10px 16px;
+  padding: 10px 112px 10px 16px;   /* keep clear of the ask button */
   border-top: 1px solid var(--line);
   font-size: 12px;
   color: var(--muted);
